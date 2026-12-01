@@ -86,6 +86,7 @@ fn selected(ui: &AppWindow) -> i32 {
     else if ui.get_timeout_open() { 3 }
     else if ui.get_group_open() { 6 }
     else if ui.get_history_settings_open() { 7 }
+    else if ui.get_prefix_settings_open() { 8 }
     else { 0 }
 }
 
@@ -94,7 +95,7 @@ fn close(ui: &AppWindow, mode: i32) {
         1 => ui.set_config_open(false), 2 => ui.set_scopes_open(false),
         3 => ui.set_timeout_open(false), 4 => ui.set_rename_sql_open(false),
         5 => ui.invoke_action("prompt-cancel".into()), 6 => ui.set_group_open(false),
-        7 => ui.set_history_settings_open(false), _ => {}
+        7 => ui.set_history_settings_open(false), 8 => ui.set_prefix_settings_open(false), _ => {}
     }
 }
 
@@ -124,6 +125,7 @@ fn edits_to_main(dialog: &DialogWindow, ui: &AppWindow) {
     ui.set_save_prompt_open(dialog.get_save_prompt_open());
     ui.set_group_open(dialog.get_group_open());
     ui.set_history_settings_open(dialog.get_history_settings_open());
+    ui.set_prefix_settings_open(dialog.get_prefix_settings_open());
 }
 
 fn refresh(ui: &AppWindow, dialog: &DialogWindow) {
@@ -153,6 +155,8 @@ fn refresh(ui: &AppWindow, dialog: &DialogWindow) {
     dialog.set_save_prompt_open(ui.get_save_prompt_open());
     dialog.set_group_open(ui.get_group_open());
     dialog.set_history_settings_open(ui.get_history_settings_open());
+    dialog.set_prefix_settings_open(ui.get_prefix_settings_open());
+    dialog.set_prefix_edits(ui.get_prefix_edits());
     dialog.set_archive_queries(ui.get_archive_queries());
     dialog.set_archive_folder(ui.get_archive_folder());
     dialog.set_busy(ui.get_busy() || ui.get_switching() || (ui.get_queries_running() && (ui.get_config_open() || ui.get_scopes_open())));
@@ -237,6 +241,8 @@ pub fn bind(ui: &AppWindow) -> slint::Timer {
             });
             let parent = ui.as_weak();
             dialog.on_filter_group(move || { if let Some(ui) = parent.upgrade() { ui.invoke_filter_group(); } });
+            let parent = ui.as_weak();
+            dialog.on_edit_prefix(move |operation, index| { if let Some(ui) = parent.upgrade() { ui.invoke_edit_prefix(operation, index); } });
             let parent = ui.as_weak();
             dialog.on_rename_sql(move |index, title| { if let Some(ui) = parent.upgrade() { ui.invoke_rename_sql(index, title); } });
             let parent = ui.as_weak();

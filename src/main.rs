@@ -205,7 +205,10 @@ fn with_all(zh: bool, values: Vec<String>) -> ModelRc<SharedString> {
 fn prefix_options(ui: &AppWindow) {
     use slint::Model;
     let mut options = vec![tr(ui.global::<I18n>().get_zh(), "全部", "All")];
-    options.extend(ui.get_table_prefixes().iter().map(|prefix| prefix.to_string()));
+    let labels = ui.get_table_prefix_labels();
+    options.extend(ui.get_table_prefixes().iter().enumerate().map(|(index, prefix)| {
+        labels.row_data(index).filter(|label| !label.trim().is_empty()).unwrap_or(prefix).to_string()
+    }));
     options.push(tr(ui.global::<I18n>().get_zh(), "隐藏项", "Hidden items"));
     ui.set_prefix_options(strings(options));
 }
@@ -225,7 +228,7 @@ enum Command {
     OpenScopes,
     SaveScopes(Vec<config::BrowserSelection>),
     ScopeChoices(i32, Vec<ScopeChoice>, Vec<ScopeChoice>, Vec<ScopeChoice>),
-    SavePrefixes(Vec<String>, Option<String>),
+    SavePrefixes(Vec<String>, Vec<String>, Option<String>),
     SetObjectHidden(String, i32, bool),
     Language(bool),
     OpenQueryArchive,
@@ -568,7 +571,10 @@ impl Worker {
             let selected = filter.selected.as_ref().and_then(|prefix| filter.prefixes.iter().position(|saved| saved == prefix));
             ui.set_show_hidden(false);
             ui.set_active_prefix(selected.map(|index| filter.prefixes[index].as_str()).unwrap_or_default().into());
+            let mut labels = filter.labels;
+            labels.resize(filter.prefixes.len(), String::new());
             ui.set_table_prefixes(strings(filter.prefixes));
+            ui.set_table_prefix_labels(strings(labels));
             prefix_options(&ui);
             ui.set_prefix_index(selected.map_or(0, |index| index as i32 + 1));
             ui.set_object_search("".into());
@@ -1157,10 +1163,12 @@ impl Worker {
                 self.sync_hidden();
                 Ok(if hidden { self.message("已隐藏", "Hidden") } else { self.message("已恢复显示", "Shown") })
             }
-            Command::SavePrefixes(prefixes, selected) => {
+            Command::SavePrefixes(prefixes, mut labels, selected) => {
                 let profile = self.active.as_ref().ok_or("No connection")?.0.name.clone();
                 let old = self.settings.clone();
-                self.settings.prefix_filters.insert(profile, config::PrefixFilter { prefixes, selected });
+                labels.resize(prefixes.len(), String::new());
+                if labels.iter().all(|label| label.is_empty()) { labels.clear(); }
+                self.settings.prefix_filters.insert(profile, config::PrefixFilter { prefixes, labels, selected });
                 if let Err(error) = config::save(&self.settings) { self.settings = old; self.sync_prefixes(); return Err(error); }
                 Ok(String::new())
             }
@@ -2346,31 +2354,60 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             ui.invoke_notify(format!("{}: {count}", tr(ui.global::<I18n>().get_zh(), "已添加组合", "Combinations added")).into());
             return;
         }
-        if matches!(action.as_str(), "add-prefix" | "remove-prefix" | "clear-prefix") {
+        if action == "prefix-settings" {
             use slint::Model;
-            ui.set_show_hidden(false);
+            let labels = ui.get_table_prefix_labels();
+            let rows: Vec<PrefixRow> = ui.get_table_prefixes().iter().enumerate().map(|(index, prefix)| PrefixRow {
+                label: labels.row_data(index).unwrap_or_default(),
+                original: prefix.clone(),
+                prefix,
+            }).collect();
+            ui.set_prefix_edits(std::rc::Rc::new(VecModel::from(rows)).into());
+            ui.set_prefix_settings_open(true);
+            return;
+        }
+        if matches!(action.as_str(), "add-prefix" | "clear-prefix" | "save-prefix-settings") {
+            use slint::Model;
+            let zh = ui.global::<I18n>().get_zh();
             let mut prefixes: Vec<String> = ui.get_table_prefixes().iter().map(|prefix| prefix.to_string()).collect();
+            let mut labels: Vec<String> = ui.get_table_prefix_labels().iter().map(|label| label.to_string()).collect();
+            labels.resize(prefixes.len(), String::new());
+            if action == "save-prefix-settings" {
+                let rows: Vec<PrefixRow> = ui.get_prefix_edits().iter().collect();
+                let mut edited: Vec<String> = Vec::new();
+                for row in &rows {
+                    let prefix = row.prefix.trim().to_string();
+                    if prefix.is_empty() { ui.invoke_notify(tr(zh, "过滤内容不能为空", "Filter text cannot be empty").into()); return; }
+                    if edited.contains(&prefix) { ui.invoke_notify(format!("{}: {prefix}", tr(zh, "过滤内容重复", "Duplicate filter")).into()); return; }
+                    edited.push(prefix);
+                }
+                let active = ui.get_active_prefix().to_string();
+                let selected = (!active.is_empty()).then(|| rows.iter().position(|row| row.original == active.as_str())).flatten();
+                prefixes = edited;
+                labels = rows.iter().map(|row| row.label.trim().to_string()).collect();
+                ui.set_active_prefix(selected.map(|index| prefixes[index].clone()).unwrap_or_default().into());
+                ui.set_prefix_settings_open(false);
+            } else {
+                ui.set_show_hidden(false);
+            }
             if action == "add-prefix" {
                 let prefix = ui.get_object_search().trim().to_string();
                 if prefix.is_empty() { return; }
-                let index = prefixes.iter().position(|saved| saved == &prefix).unwrap_or_else(|| { prefixes.push(prefix.clone()); prefixes.len() - 1 });
+                if !prefixes.contains(&prefix) { prefixes.push(prefix.clone()); labels.push(String::new()); }
                 ui.set_active_prefix(prefix.into());
-                ui.set_prefix_index(index as i32 + 1);
                 ui.set_object_search("".into());
-            } else if action == "remove-prefix" {
-                let index = (ui.get_prefix_index() - 1) as usize;
-                if index < prefixes.len() { prefixes.remove(index); }
-                ui.set_active_prefix("".into());
-                ui.set_prefix_index(0);
             } else if action == "clear-prefix" {
                 ui.set_active_prefix("".into());
-                ui.set_prefix_index(0);
             }
             ui.set_table_prefixes(strings(prefixes.clone()));
+            ui.set_table_prefix_labels(strings(labels.clone()));
             prefix_options(&ui);
-            let selected = (!ui.get_active_prefix().is_empty()).then(|| ui.get_active_prefix().to_string());
+            let active = ui.get_active_prefix().to_string();
+            let position = prefixes.iter().position(|saved| *saved == active).filter(|_| !active.is_empty());
+            ui.set_prefix_index(if ui.get_show_hidden() { prefixes.len() as i32 + 1 } else { position.map_or(0, |index| index as i32 + 1) });
+            let selected = position.map(|index| prefixes[index].clone());
             filter_objects(&ui);
-            submit(&ui, &sender, &cancel, Command::SavePrefixes(prefixes, selected));
+            submit(&ui, &sender, &cancel, Command::SavePrefixes(prefixes, labels, selected));
             return;
         }
         if action == "cancel" {
@@ -2618,9 +2655,25 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 ui.set_active_prefix(prefix);
                 filter_objects(&ui);
                 let prefixes = ui.get_table_prefixes().iter().map(|prefix| prefix.to_string()).collect();
-                submit(&ui, &sender, &cancel, Command::SavePrefixes(prefixes, Some(ui.get_active_prefix().to_string())));
+                let labels = ui.get_table_prefix_labels().iter().map(|label| label.to_string()).collect();
+                submit(&ui, &sender, &cancel, Command::SavePrefixes(prefixes, labels, Some(ui.get_active_prefix().to_string())));
             }
         }
+    });
+    let weak = ui.as_weak();
+    ui.on_edit_prefix(move |operation, index| {
+        use slint::Model;
+        let Some(ui) = weak.upgrade() else { return; };
+        let mut rows: Vec<PrefixRow> = ui.get_prefix_edits().iter().collect();
+        let index = index as usize;
+        if index >= rows.len() { return; }
+        match operation {
+            0 if index > 0 => rows.swap(index, index - 1),
+            1 if index + 1 < rows.len() => rows.swap(index, index + 1),
+            2 => { rows.remove(index); }
+            _ => return,
+        }
+        ui.set_prefix_edits(std::rc::Rc::new(VecModel::from(rows)).into());
     });
     let weak = ui.as_weak();
     ui.on_filter_group(move || {

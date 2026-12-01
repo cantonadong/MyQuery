@@ -62,6 +62,9 @@ pub struct HiddenObject {
 #[derive(Clone, Default, Deserialize, Serialize)]
 pub struct PrefixFilter {
     pub prefixes: Vec<String>,
+    /// Display text per prefix (parallel to `prefixes`); empty means show the prefix itself.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub labels: Vec<String>,
     pub selected: Option<String>,
 }
 
@@ -106,6 +109,7 @@ pub fn load() -> Result<Settings, String> {
         if let Some(profile) = profile {
             settings.prefix_filters.entry(profile).or_insert(PrefixFilter {
                 prefixes: std::mem::take(&mut settings.table_prefixes),
+                labels: Vec::new(),
                 selected: settings.locked_prefix.take(),
             });
         }
