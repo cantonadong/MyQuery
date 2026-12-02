@@ -1460,7 +1460,7 @@ impl Worker {
                     return Err(self.message("SQL 超过 2 MiB 上限", "SQL exceeds 2 MiB"));
                 }
                 let client = self.prepare_session().await?;
-                let labels = syntax::dq_labels(&sql, &mut 0);
+                let labels = syntax::statement_labels(&sql, &mut 0);
                 self.sets.clear();
                 update_result(&self.ui, self.result_tab, |ui| ui.set_query_phase(1));
                 let progress_ui = self.ui.clone();
