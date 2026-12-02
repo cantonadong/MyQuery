@@ -18,7 +18,12 @@ struct Request {
     typed: bool,
     #[serde(default)]
     cancel_file: Option<PathBuf>,
+    // Callers that omit it stay read-only; false runs the SQL in a normal transaction that commits on success.
+    #[serde(default = "read_only_default")]
+    read_only: bool,
 }
+
+fn read_only_default() -> bool { true }
 
 async fn cancelled(request: &Request) {
     loop {
@@ -48,19 +53,29 @@ async fn query(request: &Request) -> Result<Value, String> {
         _ = cancelled(request) => return Err("CANCELLED".into()),
     };
     let work = async {
-        session.client.batch_execute(&format!("BEGIN READ ONLY; SET statement_timeout = {}", request.timeout_seconds.saturating_mul(1000))).await.map_err(db::error)?;
+        let begin = if request.read_only { "BEGIN READ ONLY" } else { "BEGIN" };
+        session.client.batch_execute(&format!("{begin}; SET statement_timeout = {}", request.timeout_seconds.saturating_mul(1000))).await.map_err(db::error)?;
         let description = if request.typed {
             Some(session.client.prepare(&statement).await.map_err(db::error)?)
         } else { None };
         let (sets, _) = db::execute_limited(&session.client, &statement, |_| {}, request.max_rows, request.max_bytes).await.map_err(|error| error.message)?;
         let mut sets = sets.into_iter().filter(|set| !set.status);
-        let mut result = sets.next().ok_or("NO_RESULT")?;
+        let Some(mut result) = sets.next() else {
+            if request.read_only { return Err("NO_RESULT".into()); }
+            // Write-only scripts (DELETE/INSERT) return no rows: commit them and report an empty result.
+            session.client.batch_execute("COMMIT").await.map_err(db::error)?;
+            std::fs::write(&request.output, "").map_err(|error| error.to_string())?;
+            return Ok(json!({"headers": [], "oids": [], "row_count": 0}));
+        };
         if sets.next().is_some() { return Err("MULTIPLE_RESULTS".into()); }
         let oids: Vec<_> = description.as_ref().map(|statement| statement.columns().iter().map(|column| column.type_().oid()).collect()).unwrap_or_default();
         if let Some(description) = description.as_ref() {
             if description.columns().iter().map(|column| column.name()).ne(result.headers.iter().map(String::as_str)) {
                 return Err("Result columns do not match query metadata".into());
             }
+        }
+        if !request.read_only {
+            session.client.batch_execute("COMMIT").await.map_err(db::error)?;
         }
         result.write_json_rows(&request.output)?;
         Ok(json!({"headers": result.headers, "oids": oids, "row_count": result.count}))
