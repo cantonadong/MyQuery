@@ -341,7 +341,15 @@ pub fn bind(ui: &AppWindow) -> Rc<RefCell<Documents>> {
         }
     });
     match loaded {
-        Ok(Some(docs)) => *state.borrow_mut() = docs,
+        Ok(Some(mut docs)) => {
+            if let [doc] = docs.tabs.as_mut_slice() {
+                if doc.path.is_none() && doc.name.is_none() && !doc.read_only && doc.text.trim().is_empty() && doc.saved.trim().is_empty() {
+                    doc.id = 1;
+                    docs.next_id = 2;
+                }
+            }
+            *state.borrow_mut() = docs;
+        }
         Err(error) => { state.borrow_mut().persistence_disabled = true; ui.set_failed(true); ui.set_status(error.into()); }
         _ => {}
     }

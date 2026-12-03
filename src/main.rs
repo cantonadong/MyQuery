@@ -3070,6 +3070,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             if matches!(event, WindowEvent::Focused(true)) {
                 if let Some(ui) = weak.upgrade() { ui.invoke_dismiss_notification(); }
             }
+            // After long stretches in the background Windows may discard the window's pixels while the partial
+            // renderer sees nothing dirty; force full repaints now and once more after DWM settles.
+            if matches!(event, WindowEvent::Focused(true) | WindowEvent::Occluded(false)) {
+                let repaint = |ui: &AppWindow| ui.set_repaint_epoch(ui.get_repaint_epoch().wrapping_add(1));
+                if let Some(ui) = weak.upgrade() { repaint(&ui); }
+                let weak = weak.clone();
+                slint::Timer::single_shot(Duration::from_millis(200), move || {
+                    if let Some(ui) = weak.upgrade() { repaint(&ui); }
+                });
+            }
             if matches!(event, WindowEvent::MouseInput { state: ElementState::Pressed, .. } | WindowEvent::Touch(Touch { phase: TouchPhase::Started, .. })) {
                 if let Some(ui) = weak.upgrade() { ui.invoke_acknowledge_query(); }
             }

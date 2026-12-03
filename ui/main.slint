@@ -3,7 +3,7 @@ import { Theme } from "theme.slint";
 export { Theme } from "theme.slint";
 import { SqlEditor, SqlRun, SearchMatch, SqlCompletion } from "sql-editor.slint";
 export { SqlRun, SearchMatch, SqlCompletion } from "sql-editor.slint";
-import { ActionButton, SelectBox, PopupMenu } from "controls.slint";
+import { ActionButton, SelectBox, PopupMenu, PopupRow } from "controls.slint";
 import { DenseList, DenseTable, FadeScrollBar, SearchCombo } from "dense-widgets.slint";
 
 export struct DbObject { name: string, kind: int }
@@ -56,6 +56,68 @@ component ObjectTab inherits Rectangle {
         enabled: root.enabled;
         key-pressed(event) => { if event.text == Key.Return || event.text == Key.Space { root.clicked(); return accept; } return reject; }
         touch := TouchArea { clicked => { focus.focus(); root.clicked(); } pointer-event(event) => { if event.button == PointerEventButton.middle && event.kind == PointerEventKind.up { root.middle-clicked(); } } scroll-event(event) => { root.wheel(event.delta-y + event.delta-x); return accept; } }
+    }
+}
+
+// Tab-shaped square shown left of an overflowing tab strip; lists every tab for quick switching.
+component TabOverflowButton inherits Rectangle {
+    in property <int> count;
+    in property <int> current: -1;
+    in property <bool> enabled: true;
+    pure callback title(int) -> string;
+    callback selected(int);
+    private property <int> highlighted;
+    private property <length> scroll-y;
+    private property <length> options-height: min(12, max(1, root.count)) * Theme.popup-row-height;
+    width: 24px; height: 24px;
+    border-top-left-radius: Theme.control-radius; border-top-right-radius: Theme.control-radius;
+    border-width: 1px;
+    border-color: focus.has-focus ? Theme.focus : Theme.border;
+    background: root.enabled && touch.pressed ? Theme.selected : root.enabled && touch.has-hover ? Theme.hover : Theme.surface;
+    forward-focus: focus;
+    accessible-role: button; accessible-label: I18n.t("所有标签页", "All tabs"); accessible-enabled: root.enabled;
+    accessible-expandable: true; accessible-action-default => { root.open(); }
+    function open() { if root.enabled && root.count > 0 { root.highlighted = max(0, root.current); root.scroll-y = -max(0, root.highlighted - 11) * Theme.popup-row-height; popup.show(); } }
+    function choose(index: int) { if index >= 0 && index < root.count { popup.close(); root.selected(index); } }
+    Path {
+        x: (parent.width - 8px) / 2; y: (parent.height - 7px) / 2; width: 8px; height: 7px;
+        viewbox-width: 8; viewbox-height: 6.928; fill: Theme.text; stroke-width: 0px; opacity: root.enabled ? 1 : 0.4;
+        commands: "M 0 0 L 8 0 L 4 6.928 Z";
+    }
+    focus := FocusScope {
+        x: 0px; y: 0px; width: 100%; height: 100%; enabled: root.enabled;
+        key-pressed(event) => { if event.text == Key.Return || event.text == Key.Space || event.text == Key.DownArrow { root.open(); return accept; } return reject; }
+        touch := TouchArea { enabled: root.enabled; clicked => { focus.focus(); root.open(); } }
+    }
+    Tooltip { text: @markdown("\{I18n.t("所有标签页", "All tabs")}"); }
+    popup := PopupWindow {
+        x: 0px; y: root.height; width: 280px; height: root.options-height + 2 * Theme.popup-padding;
+        close-policy: close-on-click-outside; forward-focus: popup-focus;
+        Rectangle {
+            background: Theme.surface; border-width: 1px; border-color: Theme.border; border-radius: Theme.control-radius;
+            popup-focus := FocusScope {
+                key-pressed(event) => {
+                    if event.text == Key.Escape { popup.close(); focus.focus(); return accept; }
+                    if event.text == Key.Return || event.text == Key.Space { root.choose(root.highlighted); return accept; }
+                    if event.text == Key.DownArrow || event.text == Key.UpArrow {
+                        root.highlighted = (root.highlighted + (event.text == Key.DownArrow ? 1 : -1)).clamp(0, root.count - 1);
+                        if root.highlighted * Theme.popup-row-height + root.scroll-y < 0px { root.scroll-y = -root.highlighted * Theme.popup-row-height; }
+                        if (root.highlighted + 1) * Theme.popup-row-height + root.scroll-y > root.options-height { root.scroll-y = root.options-height - (root.highlighted + 1) * Theme.popup-row-height; }
+                        return accept;
+                    }
+                    return reject;
+                }
+                ListView {
+                    x: Theme.popup-padding; y: Theme.popup-padding; width: parent.width - 2 * Theme.popup-padding; height: root.options-height;
+                    content-width: self.visible-width; content-y <=> root.scroll-y; horizontal-scrollbar-policy: always-off;
+                    for index in root.count: PopupRow {
+                        text: root.title(index); selected: index == root.highlighted; checked: index == root.current;
+                        hovered => { root.highlighted = index; }
+                        activated => { root.choose(index); }
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -605,9 +667,19 @@ export component AppWindow inherits Window {
                     VerticalBox {
                         padding: 0px;
                         spacing: 0px;
-                HorizontalLayout {
+                sql-tab-row := HorizontalLayout {
                     height: tab-strip.preferred-width > sql-tabs-scroll.width ? 40px : 24px;
                     spacing: Theme.control-gap;
+                    if tab-strip.preferred-width > sql-tab-row.width: Rectangle {
+                        width: 24px;
+                        TabOverflowButton {
+                            x: 0px; y: 0px;
+                            count: root.sql-tabs.length; current: root.active-sql;
+                            enabled: !root.document-saving && !root.save-prompt-open;
+                            title(index) => { return (root.sql-tabs[index].dirty ? "* " : "") + root.sql-tabs[index].title; }
+                            selected(index) => { root.sql-selected(index); }
+                        }
+                    }
                     sql-tabs-scroll := ScrollView {
                         horizontal-scrollbar-policy: as-needed; vertical-scrollbar-policy: always-off;
                         horizontal-stretch: 1;
@@ -769,22 +841,44 @@ export component AppWindow inherits Window {
                     clip: true;
                     VerticalBox {
                         padding: 0px; spacing: Theme.control-gap;
-                        if root.result-names.length > 0: result-tabs-scroll := ScrollView {
-                            height: result-tab-strip.preferred-width > self.width ? 40px : 24px;
+                        // Always reserve the tab row so the side buttons keep their position before and after a run.
+                        result-tab-row := HorizontalLayout {
+                            height: result-tab-strip.preferred-width > result-tabs-scroll.width ? 40px : 24px;
+                            spacing: Theme.control-gap;
+                            if root.result-names.length > 0 && result-tab-strip.preferred-width > result-tab-row.width: Rectangle {
+                                width: 24px;
+                                TabOverflowButton {
+                                    x: 0px; y: 0px;
+                                    count: root.result-names.length; current: root.result-index; enabled: !root.busy;
+                                    title(index) => { return root.result-names[index].is-float() || root.result-names[index].replace-all(" × ", "").is-float() ? I18n.t("结果", "Result") + " " + root.result-names[index] : root.result-names[index]; }
+                                    selected(index) => { root.result-selected(index); }
+                                }
+                            }
+                        result-tabs-scroll := ScrollView {
+                            horizontal-stretch: 1;
                             vertical-scrollbar-policy: always-off;
                             content-height: 24px;
                             content-width: max(self.visible-width, result-tab-strip.preferred-width);
                             result-tab-strip := HorizontalBox {
                                 x: 0px; y: 0px; padding: 0px; spacing: Theme.control-gap; alignment: start; height: 24px;
-                                for name[index] in root.result-names: ObjectTab {
+                                for name[index] in root.result-names: result-tab := ObjectTab {
                                     // Auto names are "3" or "3 × 2"; anything else is a comment title shown as-is.
                                     text: name.is-float() || name.replace-all(" × ", "").is-float() ? I18n.t("结果", "Result") + " " + name : name; width: clamp(self.text-width, 88px, 240px); horizontal-stretch: 0; enabled: !root.busy; tab-style: true;
                                     selected: index == root.result-index;
+                                    function reveal() {
+                                        if self.selected {
+                                            if self.x + result-tabs-scroll.content-x < 0px { result-tabs-scroll.content-x = -self.x; }
+                                            if self.x + self.width + result-tabs-scroll.content-x > result-tabs-scroll.visible-width { result-tabs-scroll.content-x = min(0px, result-tabs-scroll.visible-width - self.x - self.width); }
+                                        }
+                                    }
+                                    changed selected => { self.reveal(); }
+                                    changed x => { self.reveal(); }
                                     clicked => { root.result-selected(index); }
                                     middle-clicked => { root.close-result(index); }
                                     wheel(delta) => { result-tabs-scroll.content-x = (result-tabs-scroll.content-x + delta).clamp(min(0px, result-tabs-scroll.visible-width - result-tabs-scroll.content-width), 0px); }
                                 }
                             }
+                        }
                         }
                     HorizontalLayout {
                         vertical-stretch: 1;
@@ -932,6 +1026,10 @@ export component AppWindow inherits Window {
         accessible-role: text; accessible-label: root.toast-text;
         toast-label := Text { x: 16px; width: parent.width - 32px; height: parent.height; text: root.toast-text; color: white; font-size: 12px; vertical-alignment: center; overflow: elide; }
     }
+    // Bumped from Rust when the window returns to the foreground. Changing this invisible full-window item's
+    // geometry dirties the whole window, so the partial software renderer repaints content Windows discarded.
+    in-out property <int> repaint-epoch;
+    Rectangle { x: 0; y: 0; width: root.width + mod(root.repaint-epoch, 2) * 1px; height: root.height; }
 }
 
 
