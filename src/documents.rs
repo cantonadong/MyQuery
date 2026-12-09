@@ -574,6 +574,24 @@ pub fn bind(ui: &AppWindow) -> Rc<RefCell<Documents>> {
     });
     let docs = state.clone();
     let weak = ui.as_weak();
+    ui.on_clear_sql_tabs(move || {
+        if let Some(ui) = weak.upgrade() {
+            if ui.get_document_saving() || ui.get_save_prompt_open() {
+                return;
+            }
+            let mut docs = docs.borrow_mut();
+            let closed: Vec<i32> = docs.tabs.iter().map(|doc| doc.id).collect();
+            docs.pending = None;
+            docs.prompt_id = None;
+            crate::clear_results(&ui);
+            docs.tabs.clear();
+            docs.active = 0;
+            docs.add(&ui, None, String::new());
+            for id in closed { ui.invoke_document_closed(id); }
+        }
+    });
+    let docs = state.clone();
+    let weak = ui.as_weak();
     ui.on_close_documents(move || {
         if let Some(ui) = weak.upgrade() {
             let mut docs = docs.borrow_mut();

@@ -196,6 +196,94 @@ export component DenseList inherits Rectangle {
     FadeScrollBar { x: parent.width - self.width; height: parent.height; content-height: list.content-height; value <=> list.content-y; }
 }
 
+
+component DenseHeaderCell inherits Rectangle {
+    in property <TableColumn> column;
+    in property <bool> multi-select;
+    in property <length> view-offset;
+    in property <string> menu-label;
+    callback pressed-column(bool, bool);
+    callback dragged(length, bool);
+    callback resized(length);
+    callback fit();
+    callback menu-requested(length, length);
+    width: root.column.width > 0px ? root.column.width : 160px;
+    clip: true;
+    accessible-role: button;
+    accessible-label: root.column.title;
+    accessible-action-default => { if root.multi-select { root.pressed-column(false, false); } }
+    function open-button-menu() { root.menu-requested(root.x + root.view-offset + menu-button.x, menu-button.y + menu-button.height); }
+    Text { x: 5px; width: parent.width - 32px; height: parent.height; text: root.column.title; font-size: 12px; color: Theme.text; vertical-alignment: center; overflow: elide; }
+    Rectangle { x: parent.width - 1px; width: 1px; background: Theme.table-border; }
+    TouchArea {
+        private property <bool> drag-control;
+        width: parent.width - 5px;
+        moved => { if self.pressed && root.multi-select { root.dragged(root.x + root.view-offset + self.mouse-x, self.drag-control); } }
+        pointer-event(event) => {
+            if event.kind == PointerEventKind.down && event.button == PointerEventButton.left && root.multi-select {
+                self.drag-control = event.modifiers.control;
+                root.pressed-column(event.modifiers.shift, event.modifiers.control);
+            }
+            if event.kind == PointerEventKind.down && event.button == PointerEventButton.right { root.menu-requested(root.x + root.view-offset + self.mouse-x, self.mouse-y); }
+        }
+    }
+    TouchArea {
+        x: parent.width - 5px; width: 5px;
+        mouse-cursor: ew-resize;
+        double-clicked => { root.fit(); }
+        moved => { if self.pressed { root.resized(max(60px, root.width + self.mouse-x - self.pressed-x)); } }
+    }
+    menu-button := Rectangle {
+        x: parent.width - Theme.inline-button-size - 4px; y: (parent.height - Theme.inline-button-size) / 2; width: Theme.inline-button-size; height: Theme.inline-button-size;
+        border-radius: Theme.control-radius;
+        border-width: 1px; border-color: menu-focus.has-focus ? Theme.focus : menu-touch.has-hover ? Theme.border : transparent;
+        background: menu-touch.has-hover ? Theme.hover : transparent;
+        Image {
+            x: (parent.width - 10px) / 2; y: (parent.height - 10px) / 2; width: 10px; height: 10px;
+            source: @image-url("icons/chevron-down.svg"); colorize: Theme.text;
+        }
+        menu-focus := FocusScope {
+            width: 100%; height: 100%;
+            focus-on-click: false;
+            accessible-role: button;
+            accessible-label: root.column.title + " · " + root.menu-label;
+            accessible-action-default => { root.open-button-menu(); }
+            key-pressed(event) => {
+                if event.text == Key.Return || event.text == Key.Space { root.open-button-menu(); return accept; }
+                return reject;
+            }
+            menu-touch := TouchArea { clicked => { root.open-button-menu(); } }
+        }
+    }
+}
+
+component DenseCell inherits Rectangle {
+    in property <string> text;
+    in property <bool> selected;
+    in property <length> view-offset;
+    callback pressed-cell(bool, bool);
+    callback dragged(length, length, bool);
+    callback double-clicked-cell();
+    callback menu-requested(length, length);
+    clip: true;
+    background: root.selected ? Theme.selected : transparent;
+    accessible-role: list-item;
+    accessible-item-selected: root.selected;
+    Text { x: 5px; width: parent.width - 10px; height: parent.height; text: root.text; font-size: 12px; color: Theme.text; vertical-alignment: center; overflow: elide; }
+    TouchArea {
+        private property <bool> drag-control;
+        double-clicked => { root.double-clicked-cell(); }
+        moved => { if self.pressed { root.dragged(root.x + root.view-offset + self.mouse-x, self.mouse-y, self.drag-control); } }
+        pointer-event(event) => {
+            if event.kind == PointerEventKind.down && event.button == PointerEventButton.left {
+                self.drag-control = event.modifiers.control;
+                root.pressed-cell(event.modifiers.shift, event.modifiers.control);
+            }
+            if event.kind == PointerEventKind.down && event.button == PointerEventButton.right { root.menu-requested(root.x + root.view-offset + self.mouse-x, self.mouse-y); }
+        }
+    }
+}
+
 export component DenseTable inherits Rectangle {
     in-out property <[TableColumn]> columns;
     in property <[[StandardListViewItem]]> rows;
@@ -207,9 +295,15 @@ export component DenseTable inherits Rectangle {
     in property <bool> sortable;
     in property <string> ascending-text;
     in property <string> descending-text;
+    in property <string> freeze-text;
+    in property <string> unfreeze-text;
+    in-out property <int> frozen-columns;
     callback sort-column(int, bool);
     callback fit-column(int);
     private property <int> current-column: -1;
+    private property <int> frozen: min(root.frozen-columns, root.columns.length);
+    private property <length> frozen-width: frozen-header.preferred-width;
+    private property <int> menu-column: -1;
     callback row-selected(int, bool, bool);
     callback cell-selected(int, int, bool, bool);
     callback cell-double-clicked(int, int);
@@ -220,6 +314,10 @@ export component DenseTable inherits Rectangle {
     background: Theme.surface;
     clip: true;
     forward-focus: keys;
+    pure function column-width(column: int) -> length { return root.columns[column].width > 0px ? root.columns[column].width : 160px; }
+    pure function cell-is-selected(row: int, column: int) -> bool {
+        return (root.multi-select ? root.selected-rows[row] : root.current-row == row) || root.selected-cells[row * root.columns.length + column];
+    }
     function select(index: int, shift: bool, control: bool) {
         if root.rows.length == 0 { return; }
         root.current-row = index.clamp(0, root.rows.length - 1);
@@ -235,6 +333,39 @@ export component DenseTable inherits Rectangle {
         root.cell-selected(root.current-row, root.current-column, shift, control);
         if root.current-row * 22px + list.content-y < 0px { list.content-y = -root.current-row * 22px; }
         if (root.current-row + 1) * 22px + list.content-y > list.visible-height { list.content-y = min(0px, list.visible-height - (root.current-row + 1) * 22px); }
+    }
+    // x is measured from the table's left edge; frozen columns never scroll.
+    function column-at-view(x: length) -> int {
+        if x < root.frozen-width { return root.column-at(x / 1px); }
+        return root.column-at((x - list.content-x) / 1px);
+    }
+    function scroll-toward(x: length) {
+        if x < root.frozen-width && list.content-x < 0px { list.content-x = min(0px, list.content-x + root.frozen-width - x); }
+        if x > list.visible-width { list.content-x = max(min(0px, list.visible-width - list.content-width), list.content-x - (x - list.visible-width)); }
+    }
+    function press-column(column: int, shift: bool, control: bool) {
+        keys.focus(); root.current-row = 0; root.current-column = column;
+        root.column-selected(column, shift, control);
+    }
+    function drag-column(x: length, control: bool) {
+        let column = root.column-at-view(x);
+        root.scroll-toward(x);
+        root.current-column = column;
+        root.column-selected(column, true, control);
+    }
+    function press-cell(row: int, column: int, shift: bool, control: bool) {
+        keys.focus();
+        if root.multi-select { root.select-cell(row, column, shift, control); } else { root.select(row, false, false); }
+    }
+    function drag-cell(row: int, x: length, y: length, control: bool) {
+        if !root.multi-select { return; }
+        let column = root.column-at-view(x);
+        root.scroll-toward(x);
+        root.select-cell(row + floor(y / 22px), column, true, control);
+    }
+    function show-column-menu(column: int, x: length, y: length) {
+        root.menu-column = column;
+        column-menu.show({ x: x, y: y });
     }
     keys := FocusScope {
         x: 0px; y: 0px; width: 100%; height: 100%;
@@ -265,76 +396,39 @@ export component DenseTable inherits Rectangle {
                     width: list.content-width;
                     height: 24px;
                     spacing: 0px;
-                    if root.multi-select: Rectangle {
-                        width: 42px;
-                        Text { text: "#"; color: Theme.muted; horizontal-alignment: center; vertical-alignment: center; }
+                    if root.multi-select: Rectangle { width: 42px; }
+                    for column[index] in root.columns: DenseHeaderCell {
+                        column: column; multi-select: root.multi-select; view-offset: list.content-x;
+                        menu-label: root.ascending-text + " / " + root.descending-text + " / " + root.freeze-text;
+                        pressed-column(shift, control) => { root.press-column(index, shift, control); }
+                        dragged(x, control) => { root.drag-column(x, control); }
+                        resized(width) => { root.columns[index].width = width; }
+                        fit => { root.fit-column(index); }
+                        menu-requested(x, y) => { root.show-column-menu(index, x, y); }
                     }
-                    for column[index] in root.columns: Rectangle {
-                        accessible-role: button;
-                        accessible-label: column.title;
-                        accessible-action-default => { if root.multi-select { root.column-selected(index, false, false); } }
-                        width: column.width > 0px ? column.width : 160px;
-                        clip: true;
-                        Text { x: 5px; width: parent.width - (root.sortable ? 32px : 10px); height: parent.height; text: column.title; font-size: 12px; color: Theme.text; vertical-alignment: center; overflow: elide; }
-                        Rectangle { x: parent.width - 1px; width: 1px; background: Theme.table-border; }
-                        header-touch := TouchArea {
-                            private property <bool> drag-control;
-                            width: parent.width - 5px;
-                            enabled: root.multi-select;
-                            moved => {
-                                if self.pressed {
-                                    let x = parent.x + self.mouse-x + list.content-x;
-                                    if x < 0px { list.content-x = min(0px, list.content-x - x); }
-                                    if x > list.visible-width { list.content-x = max(min(0px, list.visible-width - list.content-width), list.content-x - (x - list.visible-width)); }
-                                    root.current-column = root.column-at((parent.x + self.mouse-x) / 1px);
-                                    root.column-selected(root.current-column, true, self.drag-control);
-                                }
-                            }
-                            pointer-event(event) => {
-                                if event.button == PointerEventButton.left && event.kind == PointerEventKind.down {
-                                    self.drag-control = event.modifiers.control;
-                                    keys.focus(); root.current-row = 0; root.current-column = index;
-                                    root.column-selected(index, event.modifiers.shift, event.modifiers.control);
-                                }
-                            }
+                }
+                // Pinned layer: row numbers and frozen columns stay put while the grid scrolls horizontally.
+                Rectangle {
+                    x: 0px; width: root.frozen-width;
+                    background: Theme.panel;
+                    clip: true;
+                    frozen-header := HorizontalLayout {
+                        x: 0px; y: 0px; height: 24px;
+                        spacing: 0px;
+                        if root.multi-select: Rectangle {
+                            width: 42px;
+                            Text { text: "#"; color: Theme.muted; horizontal-alignment: center; vertical-alignment: center; }
                         }
-                        TouchArea {
-                            x: parent.width - 5px; width: 5px;
-                            mouse-cursor: ew-resize;
-                            double-clicked => { root.fit-column(index); }
-                            moved => { if self.pressed { root.columns[index].width = max(60px, parent.width + self.mouse-x - self.pressed-x); } }
-                        }
-                        sort-menu := PopupMenu {
-                            x: parent.width - Theme.inline-button-size - 4px; y: (parent.height - Theme.inline-button-size) / 2; width: Theme.inline-button-size; height: Theme.inline-button-size;
-                            actions: [
-                                { text: root.ascending-text, enabled: root.sortable, checked: false },
-                                { text: root.descending-text, enabled: root.sortable, checked: false }
-                            ];
-                            activated(choice) => { if choice == 0 { root.sort-column(index, false); } else if choice == 1 { root.sort-column(index, true); } }
-                            Rectangle {
-                                width: 100%; height: 100%; visible: root.sortable;
-                                border-radius: Theme.control-radius;
-                                border-width: 1px; border-color: sort-focus.has-focus ? Theme.focus : sort-touch.has-hover ? Theme.border : transparent;
-                                background: sort-touch.has-hover ? Theme.hover : transparent;
-                                Image {
-                                    visible: true;
-                                    x: (parent.width - 10px) / 2; y: (parent.height - 10px) / 2; width: 10px; height: 10px;
-                                    source: @image-url("icons/chevron-down.svg"); colorize: Theme.text;
-                                }
-                                sort-focus := FocusScope {
-                                    width: 100%; height: 100%;
-                                    enabled: root.sortable;
-                                    focus-on-click: false;
-                                    accessible-role: button;
-                                    accessible-label: column.title + " · " + root.ascending-text + " / " + root.descending-text;
-                                    accessible-action-default => { sort-menu.show({x: 0px, y: Theme.inline-button-size}); }
-                                    key-pressed(event) => {
-                                        if event.text == Key.Return || event.text == Key.Space { sort-menu.show({x: 0px, y: Theme.inline-button-size}); return accept; }
-                                        return reject;
-                                    }
-                                    sort-touch := TouchArea { clicked => { sort-menu.show({x: 0px, y: Theme.inline-button-size}); } }
-                                }
-                            }
+                        for column[index] in root.columns: DenseHeaderCell {
+                            visible: index < root.frozen;
+                            width: index < root.frozen ? root.column-width(index) : 0px;
+                            column: column; multi-select: root.multi-select; view-offset: 0px;
+                            menu-label: root.ascending-text + " / " + root.descending-text + " / " + root.unfreeze-text;
+                            pressed-column(shift, control) => { root.press-column(index, shift, control); }
+                            dragged(x, control) => { root.drag-column(x, control); }
+                            resized(width) => { root.columns[index].width = width; }
+                            fit => { root.fit-column(index); }
+                            menu-requested(x, y) => { root.show-column-menu(index, x, y); }
                         }
                     }
                 }
@@ -351,49 +445,62 @@ export component DenseTable inherits Rectangle {
                     accessible-action-default => { root.select(index, false, false); }
                     HorizontalLayout {
                         spacing: 0px;
-                        if root.multi-select: Rectangle {
-                            width: 42px; background: Theme.panel;
-                            Text { text: root.row-offset + index + 1; color: Theme.muted; horizontal-alignment: center; vertical-alignment: center; }
-                            TouchArea {
-                                private property <bool> drag-control;
-                                moved => { if self.pressed { root.select(index + floor(self.mouse-y / 22px), true, self.drag-control); } }
-                                pointer-event(event) => {
-                                    if event.button == PointerEventButton.left && event.kind == PointerEventKind.down { self.drag-control = event.modifiers.control; keys.focus(); root.select(index, event.modifiers.shift, event.modifiers.control); }
-                                }
-                            }
-                        }
-                        for cell[column] in row: Rectangle {
-                            width: root.columns[column].width > 0px ? root.columns[column].width : 160px;
-                            clip: true;
-                            background: (root.multi-select ? root.selected-rows[index] : root.current-row == index) || root.selected-cells[index * root.columns.length + column] ? Theme.selected : transparent;
-                            accessible-role: list-item;
+                        if root.multi-select: Rectangle { width: 42px; }
+                        for cell[column] in row: DenseCell {
+                            width: root.column-width(column);
+                            text: cell.text; selected: root.cell-is-selected(index, column); view-offset: list.content-x;
                             accessible-label: root.columns[column].title + ": " + cell.text;
-                            accessible-item-selected: root.selected-cells[index * root.columns.length + column] || root.selected-rows[index];
-                            Text { x: 5px; width: parent.width - 10px; height: parent.height; text: cell.text; font-size: 12px; color: Theme.text; vertical-alignment: center; overflow: elide; }
-                            TouchArea {
-                                private property <bool> drag-control;
-                                double-clicked => { root.cell-double-clicked(index, column); }
-                                moved => {
-                                    if self.pressed && root.multi-select {
-                                        let x = parent.x + self.mouse-x + list.content-x;
-                                        if x < 0px { list.content-x = min(0px, list.content-x - x); }
-                                        if x > list.visible-width { list.content-x = max(min(0px, list.visible-width - list.content-width), list.content-x - (x - list.visible-width)); }
-                                        root.select-cell(index + floor(self.mouse-y / 22px), root.column-at((parent.x + self.mouse-x) / 1px), true, self.drag-control);
-                                    }
-                                }
-                                pointer-event(event) => {
-                                    if event.button == PointerEventButton.left && event.kind == PointerEventKind.down {
-                                        self.drag-control = event.modifiers.control;
-                                        keys.focus();
-                                        if root.multi-select { root.select-cell(index, column, event.modifiers.shift, event.modifiers.control); }
-                                        else { root.select(index, false, false); }
+                            pressed-cell(shift, control) => { root.press-cell(index, column, shift, control); }
+                            dragged(x, y, control) => { root.drag-cell(index, x, y, control); }
+                            double-clicked-cell => { root.cell-double-clicked(index, column); }
+                            menu-requested(x, y) => { root.show-column-menu(column, x, 24px + index * 22px + list.content-y + y); }
+                        }
+                    }
+                    Rectangle {
+                        x: -list.content-x; width: root.frozen-width;
+                        background: parent.background;
+                        clip: true;
+                        HorizontalLayout {
+                            spacing: 0px;
+                            if root.multi-select: Rectangle {
+                                width: 42px; background: Theme.panel;
+                                Text { text: root.row-offset + index + 1; color: Theme.muted; horizontal-alignment: center; vertical-alignment: center; }
+                                TouchArea {
+                                    private property <bool> drag-control;
+                                    moved => { if self.pressed { root.select(index + floor(self.mouse-y / 22px), true, self.drag-control); } }
+                                    pointer-event(event) => {
+                                        if event.button == PointerEventButton.left && event.kind == PointerEventKind.down { self.drag-control = event.modifiers.control; keys.focus(); root.select(index, event.modifiers.shift, event.modifiers.control); }
                                     }
                                 }
                             }
+                            for cell[column] in row: DenseCell {
+                                visible: column < root.frozen;
+                                width: column < root.frozen ? root.column-width(column) : 0px;
+                                text: cell.text; selected: root.cell-is-selected(index, column); view-offset: 0px;
+                                accessible-label: root.columns[column].title + ": " + cell.text;
+                                pressed-cell(shift, control) => { root.press-cell(index, column, shift, control); }
+                                dragged(x, y, control) => { root.drag-cell(index, x, y, control); }
+                                double-clicked-cell => { root.cell-double-clicked(index, column); }
+                                menu-requested(x, y) => { root.show-column-menu(column, x, 24px + index * 22px + list.content-y + y); }
+                            }
                         }
+                        if root.frozen > 0: Rectangle { x: parent.width - 1px; width: 1px; background: Theme.table-border; }
                     }
                 }
             }
+        }
+    }
+    column-menu := PopupMenu {
+        x: 0px; y: 0px; width: 0px; height: 0px;
+        actions: [
+            { text: root.ascending-text, enabled: root.sortable && root.menu-column >= 0, checked: false },
+            { text: root.descending-text, enabled: root.sortable && root.menu-column >= 0, checked: false },
+            { text: root.menu-column >= 0 && root.menu-column < root.frozen ? root.unfreeze-text : root.freeze-text, enabled: root.menu-column >= 0, checked: false }
+        ];
+        activated(choice) => {
+            if choice == 0 { root.sort-column(root.menu-column, false); }
+            else if choice == 1 { root.sort-column(root.menu-column, true); }
+            else if choice == 2 { root.frozen-columns = root.menu-column < root.frozen ? 0 : root.menu-column + 1; }
         }
     }
 }
