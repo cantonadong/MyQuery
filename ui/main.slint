@@ -234,6 +234,7 @@ export component AppWindow inherits Window {
     in-out property <[bool]> table-changes;
     in-out property <[DbObject]> objects;
     in-out property <int> object-kind;
+    in-out property <[string]> table-tags;
     in-out property <string> object-search;
     in-out property <int> table-count;
     in-out property <int> view-count;
@@ -476,6 +477,7 @@ export component AppWindow inherits Window {
                 }
                 HorizontalBox { padding: 0px;
                     spacing: Theme.control-gap;
+                    ObjectTab { text: I18n.t("全部", "All"); tab-style: true; selected: root.object-kind == 3; clicked => { root.object-kind = 3; root.filter-objects(); } }
                     ObjectTab { text: I18n.t("表", "Table"); tab-style: true; selected: root.object-kind == 0; clicked => { root.object-kind = 0; root.filter-objects(); } }
                     ObjectTab { text: I18n.t("视图", "View"); tab-style: true; selected: root.object-kind == 1; clicked => { root.object-kind = 1; root.filter-objects(); } }
                     ObjectTab { text: I18n.t("物化视图", "MView"); tab-style: true; selected: root.object-kind == 2; clicked => { root.object-kind = 2; root.filter-objects(); } }
@@ -528,7 +530,7 @@ export component AppWindow inherits Window {
                     DenseList {
                         text-padding: 2px;
                         visible: root.browser-refresh == 0;
-                        model: root.tables; highlighted: root.table-changes;
+                        model: root.tables; highlighted: root.table-changes; tags: root.table-tags;
                         multi-select: true; selected-items: root.object-selection;
                         selection-changed(index, shift, control) => { root.browser-select(false, index, shift, control); }
                         select-all => { root.browser-select(false, -1, false, false); }
@@ -899,6 +901,7 @@ export component AppWindow inherits Window {
                                     Tooltip { text: @markdown("\{I18n.t("返回数据结果", "Return to results")}"); }
                                 }
                                 IconButton { icon: @image-url("icons/copy.svg"); accessible-label: I18n.t("复制", "Copy"); enabled: root.displayed-error != "" || (!root.busy && root.result-index >= 0); clicked => { root.action(root.displayed-error != "" ? "copy-error" : "copy-all"); } Tooltip { text: @markdown("\{I18n.t("复制", "Copy")}"); } }
+                                IconButton { icon: @image-url("icons/copy-all.svg"); accessible-label: I18n.t("复制全部结果", "Copy all results"); enabled: !root.busy && root.result-names.length > 0; clicked => { root.action("copy-all-results"); } Tooltip { text: @markdown("\{I18n.t("复制全部结果", "Copy all results")}"); } }
                             }
                         }
                         VerticalBox {

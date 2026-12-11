@@ -137,6 +137,14 @@ fn show_profile(ui: &AppWindow, profile: Profile, password: String) {
     ui.set_trust_server_certificate(profile.trust_server_certificate);
 }
 
+// The "All" tab (3) mixes kinds, so look up the listed object's own kind.
+fn object_kind_of(ui: &AppWindow, name: &str) -> i32 {
+    use slint::Model;
+    if ui.get_object_kind() != 3 { return ui.get_object_kind(); }
+    let objects = if ui.get_show_hidden() { ui.get_hidden_objects() } else { ui.get_objects() };
+    objects.iter().find(|object| object.name == name).map_or(0, |object| object.kind)
+}
+
 fn filter_objects(ui: &AppWindow) {
     use slint::Model;
     if ui.get_switching() { return; }
@@ -146,6 +154,7 @@ fn filter_objects(ui: &AppWindow) {
     let hidden: std::collections::HashSet<_> = ui.get_hidden_objects().iter().map(|object| (object.name, object.kind)).collect();
     let mut counts = [0; 3];
     let mut names = Vec::new();
+    let mut tags = Vec::new();
     let objects = if show_hidden { ui.get_hidden_objects() } else { ui.get_objects() };
     let columns: Vec<(String, Vec<String>)> = ui.get_column_index().iter().filter_map(|entry| serde_json::from_str(entry.as_str()).ok()).collect();
     for object in objects.iter() {
@@ -156,8 +165,9 @@ fn filter_objects(ui: &AppWindow) {
         if kind < 3 && (name.contains(&search) || columns.iter().any(|(table, fields)| table == object.name.as_str() && fields.iter().any(|field| field.to_lowercase().contains(&search)))) && (show_hidden || base.starts_with(&prefix))
             && (show_hidden || !hidden.contains(&(object.name.clone(), object.kind))) {
             counts[kind] += 1;
-            if object.kind == ui.get_object_kind() {
+            if ui.get_object_kind() == 3 || object.kind == ui.get_object_kind() {
                 names.push(object.name.to_string());
+                tags.push(SharedString::from(if ui.get_object_kind() != 3 { "" } else if object.kind == 1 { "v" } else if object.kind == 2 { "mv" } else { "" }));
             }
         }
     }
@@ -176,6 +186,7 @@ fn filter_objects(ui: &AppWindow) {
         ui.set_object_name("".into());
         ui.set_object_title("".into());
     }
+    ui.set_table_tags(std::rc::Rc::new(VecModel::from(tags)).into());
     ui.set_table_count(counts[0]);
     ui.set_view_count(counts[1]);
     ui.set_mv_count(counts[2]);
@@ -249,6 +260,7 @@ enum Command {
     Page(usize, usize),
     Sort(usize, usize, bool),
     Copy(usize, Option<usize>, Option<Vec<usize>>, Option<Vec<(usize, usize)>>, bool),
+    CopyAllResults(bool),
     CopyCell(usize, usize, usize, usize),
     Export(usize),
     ImportSql,
@@ -406,7 +418,7 @@ fn is_switch(command: &Command) -> bool {
 }
 /// Commands that only touch SQL tabs or held results; allowed while a switch is running.
 fn is_result_command(command: &Command) -> bool {
-    matches!(command, Command::Run(..) | Command::History(..) | Command::Cancel(..) | Command::Page(..) | Command::Sort(..) | Command::Copy(..)
+    matches!(command, Command::Run(..) | Command::History(..) | Command::Cancel(..) | Command::Page(..) | Command::Sort(..) | Command::Copy(..) | Command::CopyAllResults(..)
         | Command::CopyCell(..) | Command::Export(..) | Command::CloseResult(..) | Command::ImportSql | Command::SaveSql(..))
 }
 
@@ -1542,6 +1554,19 @@ impl Worker {
                 let message = if headers { self.message("已复制原始数据（含标题行）", "Copied original data with headers") } else { self.message("已复制原始数据", "Copied original data") };
                 Ok(message)
             }
+            Command::CopyAllResults(headers) => {
+                let label = self.message("结果", "Result");
+                let cancelled = self.cancelled.clone();
+                let mut parts = Vec::new();
+                for (i, set) in self.sets.iter_mut().enumerate() {
+                    let title = if set.name.is_empty() { format!("{label} {}", i + 1) } else { set.name.clone() };
+                    let text = set.clipboard(None, None, None, headers, || cancelled.load(Ordering::Relaxed))?;
+                    parts.push(format!("-- ==================== {title} ====================\n{}", text.trim_end_matches(['\r', '\n'])));
+                }
+                if parts.is_empty() { return Err("No result set".into()); }
+                arboard::Clipboard::new().map_err(|e| e.to_string())?.set_text(parts.join("\n\n")).map_err(|e| e.to_string())?;
+                Ok(self.message("已复制全部结果", "Copied all results"))
+            }
             Command::Export(index) => {
                 let title = self.message("导出完整结果", "Export complete result");
                 if let Some(path) = rfd::FileDialog::new()
@@ -2328,7 +2353,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 let schema = ui.get_schema().to_string();
                 let title = if schema.is_empty() { table.text.to_string() } else { format!("{schema}.{}", table.text) };
                 if let Some(id) = documents::open_definition(&ui, &document_state, title) {
-                    submit(&ui, &sender, &cancel, Command::Definition(id, schema, table.text.to_string(), ui.get_object_kind()));
+                    submit(&ui, &sender, &cancel, Command::Definition(id, schema, table.text.to_string(), object_kind_of(&ui, &table.text)));
                 }
             }
             return;
@@ -2509,7 +2534,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             "refresh" => Ok(Command::Refresh),
             "refresh-schema" => Ok(Command::RefreshSchema),
             "hide-object" | "restore-object" => ui.get_tables().row_data(ui.get_table_index() as usize)
-                .map(|object| Command::SetObjectHidden(object.text.to_string(), ui.get_object_kind(), action == "hide-object"))
+                .map(|object| Command::SetObjectHidden(object.text.to_string(), object_kind_of(&ui, &object.text), action == "hide-object"))
                 .ok_or_else(|| tr(ui.global::<I18n>().get_zh(), "请先选择对象", "Select an object first")),
             "run" => Ok(Command::Run(
                 ui.get_sql().to_string(),
@@ -2527,6 +2552,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 None,
                 ui.get_copy_headers(),
             )),
+            "copy-all-results" => Ok(Command::CopyAllResults(ui.get_copy_headers())),
             "copy-all" => Ok(Command::Copy(
                 ui.get_result_index() as usize,
                 None,
