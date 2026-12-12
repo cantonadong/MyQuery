@@ -156,13 +156,22 @@ fn filter_objects(ui: &AppWindow) {
     let mut names = Vec::new();
     let mut tags = Vec::new();
     let objects = if show_hidden { ui.get_hidden_objects() } else { ui.get_objects() };
-    let columns: Vec<(String, Vec<String>)> = ui.get_column_index().iter().filter_map(|entry| serde_json::from_str(entry.as_str()).ok()).collect();
+    let mut columns = std::collections::HashSet::new();
+    if !search.is_empty() {
+        for entry in ui.get_column_index().iter() {
+            if let Ok((table, fields)) = serde_json::from_str::<(String, Vec<String>)>(&entry) {
+                if fields.iter().any(|field| field.to_lowercase().contains(&search)) {
+                    columns.insert(table);
+                }
+            }
+        }
+    }
     for object in objects.iter() {
         let kind = object.kind as usize;
         let name = object.name.to_lowercase();
         // In "All" views names are qualified; prefixes apply to the object name.
         let base = name.rsplit('.').next().unwrap_or(name.as_str());
-        if kind < 3 && (name.contains(&search) || columns.iter().any(|(table, fields)| table == object.name.as_str() && fields.iter().any(|field| field.to_lowercase().contains(&search)))) && (show_hidden || base.starts_with(&prefix))
+        if kind < 3 && (name.contains(&search) || columns.contains(object.name.as_str())) && (show_hidden || base.starts_with(&prefix))
             && (show_hidden || !hidden.contains(&(object.name.clone(), object.kind))) {
             counts[kind] += 1;
             if ui.get_object_kind() == 3 || object.kind == ui.get_object_kind() {
@@ -2729,8 +2738,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let completion_cancel = cancelled.clone();
     ui.on_complete_sql(move |sql, offset| {
         let Some(ui) = weak.upgrade() else { return ModelRc::default(); };
-        let index: Vec<(String, Vec<String>)> = ui.get_column_index().iter().filter_map(|entry| serde_json::from_str(entry.as_str()).ok()).collect();
-        let tables: Vec<_> = ui.get_tables().iter().map(|object| (object.text.to_string(), index.iter().find(|(name, _)| name == object.text.as_str()).map(|(_, columns)| columns.clone()).unwrap_or_default())).collect();
+        let mut index = std::collections::HashMap::new();
+        for entry in ui.get_column_index().iter() {
+            if let Ok((name, fields)) = serde_json::from_str::<(String, Vec<String>)>(&entry) {
+                index.entry(name).or_insert(fields);
+            }
+        }
+        let tables: Vec<_> = ui.get_tables().iter().map(|object| {
+            let fields = index.get(object.text.as_str()).cloned().unwrap_or_default();
+            (object.text.to_string(), fields)
+        }).collect();
         let mut missing = None;
         let suggestions = completion::suggest(&sql, offset.max(0) as usize, &tables, &ui.get_schema(), &mut missing);
         if let Some(table) = missing.filter(|_| !ui.get_busy() && !ui.get_switching() && ui.get_connected()) {

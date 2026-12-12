@@ -47,6 +47,7 @@ pub struct ResultSet {
     writer: BufWriter<File>,
     offsets: Vec<u64>,
     bytes: u64,
+    scratch: Vec<u8>,
 }
 
 impl ResultSet {
@@ -65,14 +66,22 @@ impl ResultSet {
             writer,
             offsets: Vec::new(),
             bytes: 0,
+            scratch: Vec::new(),
         })
     }
 
     pub fn push(&mut self, row: Cells) -> Result<u64, String> {
-        if row.iter().flatten().map(String::len).sum::<usize>() > MAX_ROW {
+        self.push_fields(row.iter().map(Option::as_deref))
+    }
+
+    pub fn push_fields<'a>(&mut self, fields: impl Iterator<Item = Option<&'a str>> + Clone) -> Result<u64, String> {
+        if fields.clone().flatten().map(str::len).sum::<usize>() > MAX_ROW {
             return Err("LIMIT_ROW".into());
         }
-        let data = serde_json::to_vec(&row).map_err(|e| e.to_string())?;
+        let data = &mut self.scratch;
+        data.clear();
+        serde::Serializer::collect_seq(&mut serde_json::Serializer::new(&mut *data), fields)
+            .map_err(|e| e.to_string())?;
         if data.len() > MAX_ROW {
             return Err("LIMIT_ROW".into());
         }
@@ -80,7 +89,7 @@ impl ResultSet {
             self.offsets.push(self.bytes);
         }
         self.writer
-            .write_all(&data)
+            .write_all(data)
             .and_then(|_| self.writer.write_all(b"\n"))
             .map_err(|e| e.to_string())?;
         self.bytes += data.len() as u64 + 1;
@@ -93,6 +102,7 @@ impl ResultSet {
     }
 
     pub fn finish(&mut self) -> Result<(), String> {
+        self.scratch = Vec::new();
         self.writer.flush().map_err(|e| e.to_string())
     }
 
@@ -131,19 +141,24 @@ impl ResultSet {
             offset += length as u64;
         }
         let numeric = entries.iter().filter_map(|entry| entry.0.as_deref()).all(|value| number_key(value).is_some());
-        entries.sort_by_cached_key(|entry| {
-            let text = entry.0.as_deref();
-            (text.is_some(), if numeric { text.and_then(number_key) } else { None }, if numeric { None } else { entry.0.clone() })
-        });
+        if numeric {
+            entries.sort_by_cached_key(|entry| entry.0.as_deref().and_then(number_key));
+        } else {
+            entries.sort_unstable_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+        }
         if descending { entries.reverse(); }
         let mut sorted = Self::new(self.headers.clone())?;
         sorted.repeats = self.repeats;
         sorted.status = self.status;
         sorted.exported = self.exported;
         let mut buffer = Vec::new();
+        let mut position = offset;
         for (_, offset, length) in entries {
             if cancelled() { return Err("CANCELLED".into()); }
-            reader.seek(SeekFrom::Start(offset)).map_err(|e| e.to_string())?;
+            if offset != position {
+                reader.seek_relative(offset as i64 - position as i64).map_err(|e| e.to_string())?;
+            }
+            position = offset + length as u64;
             buffer.resize(length, 0);
             reader.read_exact(&mut buffer).map_err(|e| e.to_string())?;
             if sorted.count.is_multiple_of(PAGE_SIZE) { sorted.offsets.push(sorted.bytes); }
@@ -152,6 +167,8 @@ impl ResultSet {
             sorted.bytes += length as u64;
         }
         sorted.finish()?;
+        sorted.name = std::mem::take(&mut self.name);
+        sorted.statements = std::mem::take(&mut self.statements);
         *self = sorted;
         Ok(())
     }
@@ -278,6 +295,18 @@ impl ResultSet {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn text_sort_keeps_equal_rows_in_order() {
+        let mut set = ResultSet::new(vec!["key".into(), "id".into()]).unwrap();
+        for key in ["b", "a", "a", "c"] {
+            let id = set.count.to_string();
+            set.push_fields([Some(key), Some(id.as_str())].into_iter()).unwrap();
+        }
+        set.sort(0, false, || false).unwrap();
+        let rows = set.page(0, false, None).unwrap();
+        assert_eq!(rows.iter().map(|row| row[1].as_deref().unwrap()).collect::<Vec<_>>(), ["1", "2", "0", "3"]);
+    }
 
     #[test]
     fn sorting_spans_pages_and_preserves_precise_values() {

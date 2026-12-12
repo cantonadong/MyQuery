@@ -261,20 +261,10 @@ pub async fn execute_limited(client: &Client, sql: &str, mut progress: impl FnMu
             }
             SimpleQueryMessage::Row(row) => {
                 if received >= max_rows { return Err("LIMIT_ROWS".into()); }
-                if (0..row.len())
-                    .map(|i| row.get(i).map_or(0, str::len))
-                    .sum::<usize>()
-                    > MAX_ROW
-                {
-                    return Err("LIMIT_ROW".into());
-                }
-                let cells = (0..row.len())
-                    .map(|i| row.get(i).map(str::to_owned))
-                    .collect();
                 bytes += sets
                     .last_mut()
                     .ok_or("Missing result header")?
-                    .push(cells)?;
+                    .push_fields((0..row.len()).map(|i| row.get(i)))?;
                 if bytes > max_bytes {
                     return Err("LIMIT_RESULT".into());
                 }
