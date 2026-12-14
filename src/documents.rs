@@ -460,7 +460,14 @@ pub fn bind(ui: &AppWindow) -> Rc<RefCell<Documents>> {
                     let status = if ui.get_query_error() == "CANCELLED" { tr(ui.global::<I18n>().get_zh(), "已取消操作", "Operation cancelled") }
                         else if doc.notice == 1 { tr(ui.global::<I18n>().get_zh(), "成功", "Success") }
                         else { tr(ui.global::<I18n>().get_zh(), "错误", "Error") };
-                    let message = format!("{} · {status} · {:.2}s", doc.title(), ui.get_query_elapsed());
+                    let secs = ui.get_query_elapsed() as u64;
+                    let (h, m, s) = (secs / 3600, secs / 60 % 60, secs % 60);
+                    // same format as elapsed-text in main.slint
+                    let mut elapsed = String::new();
+                    if h > 0 { elapsed += &format!("{h}h"); }
+                    if m > 0 { elapsed += &format!("{m}m"); }
+                    if s > 0 || secs == 0 { elapsed += &format!("{s}s"); }
+                    let message = format!("{} · {status} · {elapsed}", doc.title());
                     if let Some(previous) = docs.notification.take() { let _ = previous.hide(); }
                     docs.notification = crate::dialogs::notify_result(&ui, &message);
                 }

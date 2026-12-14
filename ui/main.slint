@@ -325,8 +325,8 @@ export component AppWindow inherits Window {
     in-out property <float> query-elapsed;
     private property <int> elapsed-seconds: floor(root.query-elapsed);
     private property <string> elapsed-text: (root.elapsed-seconds >= 3600 ? floor(root.elapsed-seconds / 3600) + "h" : "")
-        + (root.elapsed-seconds >= 60 ? mod(floor(root.elapsed-seconds / 60), 60) + "m" : "")
-        + mod(root.elapsed-seconds, 60) + "s";
+        + (mod(floor(root.elapsed-seconds / 60), 60) > 0 ? mod(floor(root.elapsed-seconds / 60), 60) + "m" : "")
+        + (mod(root.elapsed-seconds, 60) > 0 || root.elapsed-seconds == 0 ? mod(root.elapsed-seconds, 60) + "s" : "");
     in-out property <int> query-phase;
     private property <string> phase-text: root.query-phase == 0 ? I18n.t("准备连接", "Connecting") : root.query-phase == 1 ? I18n.t("执行 SQL", "Executing SQL") : root.query-phase == 2 ? I18n.t("读取结果", "Receiving results") : root.query-phase == 3 ? I18n.t("查询完成", "Query complete") : I18n.t("查询已停止", "Query stopped");
     in-out property <string> query-rows: "0";
