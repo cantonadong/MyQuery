@@ -1,4 +1,4 @@
-param([string]$LlvmBin = $env:LLVM_MINGW_BIN, [switch]$CoreOnly)
+param([string]$LlvmBin = $(if ($env:LLVM_MINGW_BIN) { $env:LLVM_MINGW_BIN } else { 'D:\Program\llvm-mingw\bin' }), [switch]$CoreOnly)
 $ErrorActionPreference = 'Stop'
 Set-Location $PSScriptRoot
 if (-not $LlvmBin -or -not (Test-Path (Join-Path $LlvmBin 'ld.lld.exe'))) {
