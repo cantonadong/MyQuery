@@ -385,6 +385,9 @@ export component AppWindow inherits Window {
     callback close-documents();
     callback document-closed(int);
     changed sql => { root.sql-edited(root.sql); }
+    callback dialog-toggled();
+    property <bool> dialog-shown: root.config-open || root.scopes-open || root.timeout-open || root.rename-sql-open || root.save-prompt-open || root.group-open || root.history-settings-open || root.prefix-settings-open;
+    changed dialog-shown => { root.dialog-toggled(); }
     callback profile-selected(int);
     callback physical-selected(int);
     callback filter-objects();
@@ -1020,7 +1023,7 @@ export component AppWindow inherits Window {
         }
     }
     }
-    if (root.config-open || root.scopes-open || root.timeout-open || root.rename-sql-open || root.save-prompt-open || root.group-open || root.history-settings-open || root.prefix-settings-open): Rectangle {
+    if root.dialog-shown: Rectangle {
         background: #60000000; TouchArea {}
     }
     if root.toast-age < 3000: Rectangle {

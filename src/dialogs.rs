@@ -182,12 +182,14 @@ fn refresh(ui: &AppWindow, dialog: &DialogWindow) {
     dialog.global::<Theme>().set_dark(ui.global::<Theme>().get_dark());
 }
 
-pub fn bind(ui: &AppWindow) -> slint::Timer {
+/// Keeps the dialog window in step with the main window. The timer runs only while a dialog is open.
+pub fn bind(ui: &AppWindow) -> Rc<slint::Timer> {
     let weak = ui.as_weak();
     let active: Rc<RefCell<Option<DialogWindow>>> = Rc::new(RefCell::new(None));
     let syncing = Rc::new(Cell::new(false));
-    let timer = slint::Timer::default();
-    timer.start(slint::TimerMode::Repeated, Duration::from_millis(25), move || {
+    let timer = Rc::new(slint::Timer::default());
+    let own = Rc::downgrade(&timer);
+    let step = Rc::new(move || {
         let Some(ui) = weak.upgrade() else { return; };
         let mode = if ui.window().is_visible() { selected(&ui) } else { 0 };
         let changed = active.borrow().as_ref().is_some_and(|dialog| dialog.get_dialog_mode() != mode);
@@ -196,7 +198,10 @@ pub fn bind(ui: &AppWindow) -> slint::Timer {
             let owner = native_window(&ui.get_window_title());
             if !owner.is_null() { unsafe { EnableWindow(owner, 1); SetForegroundWindow(owner); } }
         }
-        if mode == 0 { return; }
+        if mode == 0 {
+            if let Some(timer) = own.upgrade().filter(|_| selected(&ui) == 0) { timer.stop(); }
+            return;
+        }
         if active.borrow().is_none() {
             let dialog = match DialogWindow::new() {
                 Ok(dialog) => dialog,
@@ -307,5 +312,12 @@ pub fn bind(ui: &AppWindow) -> slint::Timer {
             syncing.set(false);
         }
     });
+    let own = Rc::downgrade(&timer);
+    ui.on_dialog_toggled(move || {
+        let Some(timer) = own.upgrade().filter(|timer| !timer.running()) else { return; };
+        let step = step.clone();
+        timer.start(slint::TimerMode::Repeated, Duration::from_millis(25), move || step());
+    });
+    if selected(ui) != 0 { ui.invoke_dialog_toggled(); }
     timer
 }

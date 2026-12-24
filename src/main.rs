@@ -2132,6 +2132,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 let mut reconnects = tokio::task::JoinSet::new();
                 let mut prefetches = tokio::task::JoinSet::new();
                 let mut last_reconnect = Instant::now();
+                let mut shown_connected = (None, Instant::now());
                 loop {
                     let request = tokio::select! {
                         _ = async {}, if pending_scope.is_some() && switches.is_empty() => pending_scope.take().unwrap(),
@@ -2244,7 +2245,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                                     });
                                 }
                             }
-                            update(&worker.ui, move |ui| ui.set_connected(connected));
+                            // Other places set it too, so it is repeated now and then.
+                            if shown_connected.0 != Some(connected) || shown_connected.1.elapsed() >= Duration::from_secs(2) {
+                                shown_connected = (Some(connected), Instant::now());
+                                update(&worker.ui, move |ui| ui.set_connected(connected));
+                            }
                             continue;
                         }
                     };
